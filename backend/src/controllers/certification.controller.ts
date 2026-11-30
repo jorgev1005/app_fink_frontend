@@ -252,7 +252,8 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    if (existing) {
+    // Si ya existe y está formalmente CONFIRMADO por el cliente, no se puede alterar
+    if (existing && existing.status === 'CONFIRMED') {
       const publicBaseUrl = process.env.PUBLIC_API_URL || 'https://fink.grupoaludra.com';
       const trackingUrl = `${publicBaseUrl}/cert/v/${existing.token}`;
       const whatsappText = CertificationService.generateWhatsAppMessage(
@@ -462,32 +463,63 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
       pdfBuffer = buffer;
     }
 
-    const result = await CertificationService.registerCertifiedDelivery({
-      projectId: invoice.projectId,
-      docCategory,
-      documentNumber: invoice.code,
-      recipientName,
-      recipientPhone,
-      recipientEmail: contact?.email,
-      recipientTaxId: contact?.taxId,
-      totalAmount: invoice.total,
-      currency: invoice.currency || 'USD',
-      fileBuffer: pdfBuffer
-    });
+    let deliveryRecord: any;
+    let trackingUrl: string;
+    let sha256: string;
+
+    const publicBaseUrl = process.env.PUBLIC_API_URL || 'https://fink.grupoaludra.com';
+
+    if (existing) {
+      // Si ya existía un certificado y está pendiente (no confirmado aún), actualizamos el archivo físico y la huella
+      const fullDiskPath = path.isAbsolute(existing.fileUrl) ? existing.fileUrl : path.join(process.cwd(), existing.fileUrl);
+      if (fs.existsSync(path.dirname(fullDiskPath))) {
+        fs.writeFileSync(fullDiskPath, pdfBuffer);
+      }
+      sha256 = CertificationService.computeSha256(pdfBuffer);
+      deliveryRecord = await prisma.certifiedDelivery.update({
+        where: { id: existing.id },
+        data: {
+          totalAmount: invoice.total,
+          currency: invoice.currency || 'USD',
+          recipientName,
+          recipientPhone,
+          recipientEmail: contact?.email,
+          recipientTaxId: contact?.taxId,
+          fileHashSha256: sha256
+        }
+      });
+      trackingUrl = `${publicBaseUrl}/cert/v/${existing.token}`;
+    } else {
+      const result = await CertificationService.registerCertifiedDelivery({
+        projectId: invoice.projectId,
+        docCategory,
+        documentNumber: invoice.code,
+        recipientName,
+        recipientPhone,
+        recipientEmail: contact?.email,
+        recipientTaxId: contact?.taxId,
+        totalAmount: invoice.total,
+        currency: invoice.currency || 'USD',
+        fileBuffer: pdfBuffer
+      });
+      deliveryRecord = result.delivery;
+      trackingUrl = result.trackingUrl;
+      sha256 = result.sha256;
+    }
 
     const whatsappText = CertificationService.generateWhatsAppMessage(
       docCategory,
       invoice.code,
       recipientName,
-      result.trackingUrl
+      trackingUrl
     );
 
-    return res.status(201).json({
+    return res.status(200).json({
       success: true,
       data: {
-        delivery: result.delivery,
-        trackingUrl: result.trackingUrl,
-        sha256: result.sha256,
+        delivery: deliveryRecord,
+        trackingUrl,
+        sha256,
         whatsappText
       }
     });

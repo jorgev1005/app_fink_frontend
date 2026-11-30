@@ -112,6 +112,9 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
       }
     };
 
+    const isBs = (currency || '').toUpperCase() === 'BS' || (currency || '').toUpperCase() === 'VES';
+    const currSym = isBs ? 'Bs.' : '$';
+    const fmtMoney = (val: number) => `${currSym} ${val.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const fmtUSD = (val: number) => `$ ${val.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const fmtBs = (val: number) => `Bs. ${val.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -199,7 +202,7 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
        .text(`ESTADO: ${isPaid ? 'PAGADA / CONCILIADA' : 'PENDIENTE POR COBRAR'}`, col2X + 10, y + 16, { width: boxW - 16, height: 11, ellipsis: true });
 
     doc.fontSize(6.5).fillColor(GRAY).font('Helvetica')
-       .text(`Moneda Principal: ${currency} (Dólares Americanos)`, col2X + 10, y + 29, { width: boxW - 16, lineBreak: false });
+       .text(`Moneda Principal: ${isBs ? 'Bolívares (VES)' : 'USD (Dólares Americanos)'}`, col2X + 10, y + 29, { width: boxW - 16, lineBreak: false });
 
     const payDetails = [
       paymentMethod ? `Método: ${paymentMethod}` : '',
@@ -245,8 +248,8 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
       doc.text('DESCRIPCIÓN DEL ÍTEM / SERVICIO', cols.desc + 3, currentY + 5, { width: colWidths.desc, lineBreak: false });
       doc.text('CANTIDAD', cols.cant, currentY + 5, { width: colWidths.cant, align: 'center', lineBreak: false });
       doc.text('UNIDAD', cols.unit, currentY + 5, { width: colWidths.unit, align: 'center', lineBreak: false });
-      doc.text('P.U. ($)', cols.pu, currentY + 5, { width: colWidths.pu - 4, align: 'right', lineBreak: false });
-      doc.text('TOTAL ($)', cols.total, currentY + 5, { width: colWidths.total - 4, align: 'right', lineBreak: false });
+      doc.text(isBs ? 'P.U. (Bs.)' : 'P.U. ($)', cols.pu, currentY + 5, { width: colWidths.pu - 4, align: 'right', lineBreak: false });
+      doc.text(isBs ? 'TOTAL (Bs.)' : 'TOTAL ($)', cols.total, currentY + 5, { width: colWidths.total - 4, align: 'right', lineBreak: false });
       return currentY + 16;
     }
 
@@ -319,10 +322,10 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
          .text(item.unit || 'UNIDAD', cols.unit, y + 4, { width: colWidths.unit, align: 'center', lineBreak: false });
 
       doc.fontSize(6.5).fillColor(DARK).font('Helvetica')
-         .text(fmtUSD(unitPrice), cols.pu, y + 4, { width: colWidths.pu - 4, align: 'right', lineBreak: false });
+         .text(fmtMoney(unitPrice), cols.pu, y + 4, { width: colWidths.pu - 4, align: 'right', lineBreak: false });
 
       doc.fontSize(7).fillColor(DARK).font('Helvetica-Bold')
-         .text(fmtUSD(lineTotal), cols.total, y + 4, { width: colWidths.total - 4, align: 'right', lineBreak: false });
+         .text(fmtMoney(lineTotal), cols.total, y + 4, { width: colWidths.total - 4, align: 'right', lineBreak: false });
 
       y += rowHeight;
     });
@@ -330,7 +333,8 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
     const finalSubtotal = subtotal !== undefined ? Number(subtotal) : calculatedSubtotal;
     const finalTax = Number(taxAmount || 0);
     const finalTotal = totalAmount !== undefined ? Number(totalAmount) : (finalSubtotal + finalTax);
-    const finalTotalBs = finalTotal * (tasaBCV && tasaBCV > 0 ? tasaBCV : 1);
+    const finalTotalBs = isBs ? finalTotal : finalTotal * (tasaBCV && tasaBCV > 0 ? tasaBCV : 1);
+    const finalTotalUSD = isBs ? (tasaBCV && tasaBCV > 0 ? finalTotal / tasaBCV : 0) : finalTotal;
 
     // ── 4. CUADRO DE RESUMEN Y TOTALES ─────────────────────────
     const totalsBoxW = 230;
@@ -362,13 +366,13 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
     doc.fontSize(7).fillColor(GRAY).font('Helvetica')
        .text('Subtotal:', totalsBoxX + 10, ty, { width: 90, lineBreak: false });
     doc.fontSize(7).fillColor(DARK).font('Helvetica-Bold')
-       .text(fmtUSD(finalSubtotal), totalsBoxX + 105, ty, { width: totalsBoxW - 115, align: 'right', lineBreak: false });
+       .text(fmtMoney(finalSubtotal), totalsBoxX + 105, ty, { width: totalsBoxW - 115, align: 'right', lineBreak: false });
 
     ty += 12;
     doc.fontSize(7).fillColor(GRAY).font('Helvetica')
        .text('IVA / Impuestos:', totalsBoxX + 10, ty, { width: 90, lineBreak: false });
     doc.fontSize(7).fillColor(DARK).font('Helvetica-Bold')
-       .text(finalTax > 0 ? fmtUSD(finalTax) : '$ 0.00 (Exento)', totalsBoxX + 105, ty, { width: totalsBoxW - 115, align: 'right', lineBreak: false });
+       .text(finalTax > 0 ? fmtMoney(finalTax) : `${currSym} 0,00 (Exento)`, totalsBoxX + 105, ty, { width: totalsBoxW - 115, align: 'right', lineBreak: false });
 
     ty += 14;
     doc.rect(totalsBoxX + 6, ty - 2, totalsBoxW - 12, 1).fill(BORDER);
@@ -377,14 +381,21 @@ export async function generateInvoicePDFBuffer(options: InvoicePDFOptions): Prom
     doc.fontSize(8.5).fillColor('#0f172a').font('Helvetica-Bold')
        .text('TOTAL A PAGAR:', totalsBoxX + 10, ty, { width: 95, lineBreak: false });
     doc.fontSize(10).fillColor('#059669').font('Helvetica-Bold')
-       .text(fmtUSD(finalTotal), totalsBoxX + 105, ty - 1, { width: totalsBoxW - 115, align: 'right', lineBreak: false });
+       .text(fmtMoney(finalTotal), totalsBoxX + 105, ty - 1, { width: totalsBoxW - 115, align: 'right', lineBreak: false });
 
     if (tasaBCV && tasaBCV > 1) {
       ty += 14;
-      doc.fontSize(6).fillColor(GRAY).font('Helvetica')
-         .text(`Equiv. BCV (${tasaBCV.toFixed(2)}):`, totalsBoxX + 10, ty, { width: 105, lineBreak: false });
-      doc.fontSize(7.5).fillColor('#0284c7').font('Helvetica-Bold')
-         .text(fmtBs(finalTotalBs), totalsBoxX + 115, ty - 1, { width: totalsBoxW - 125, align: 'right', lineBreak: false });
+      if (isBs) {
+        doc.fontSize(6).fillColor(GRAY).font('Helvetica')
+           .text(`Equiv. Ref. USD (${tasaBCV.toFixed(2)}):`, totalsBoxX + 10, ty, { width: 105, lineBreak: false });
+        doc.fontSize(7.5).fillColor('#0284c7').font('Helvetica-Bold')
+           .text(fmtUSD(finalTotalUSD), totalsBoxX + 115, ty - 1, { width: totalsBoxW - 125, align: 'right', lineBreak: false });
+      } else {
+        doc.fontSize(6).fillColor(GRAY).font('Helvetica')
+           .text(`Equiv. BCV (${tasaBCV.toFixed(2)}):`, totalsBoxX + 10, ty, { width: 105, lineBreak: false });
+        doc.fontSize(7.5).fillColor('#0284c7').font('Helvetica-Bold')
+           .text(fmtBs(finalTotalBs), totalsBoxX + 115, ty - 1, { width: totalsBoxW - 125, align: 'right', lineBreak: false });
+      }
     }
 
     y += totalsBoxH + 15;
