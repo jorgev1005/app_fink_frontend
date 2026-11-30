@@ -289,6 +289,61 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
     const recipientName = contact?.name || (invoice as any).clientName || 'CLIENTE ESTIMADO';
     const recipientPhone = contact?.phone || '';
 
+    // Resolver datos institucionales de empresa y logo desde el proyecto
+    const resolveLogoPath = (logoUrl?: string | null): string | null => {
+      if (!logoUrl) return null;
+      const clean = logoUrl.startsWith('/') ? logoUrl.slice(1) : logoUrl;
+      const candidates = [
+        path.join(process.cwd(), clean),
+        path.join(process.cwd(), 'uploads', path.basename(clean)),
+        path.join(process.cwd(), 'backend', clean),
+        path.join(process.cwd(), 'backend', 'uploads', path.basename(clean)),
+        path.join(__dirname, '..', '..', clean),
+        path.join('/home/fink/app_fink/backend', clean)
+      ];
+      for (const p of candidates) {
+        if (fs.existsSync(p)) return p;
+      }
+      return null;
+    };
+
+    const logoPath = resolveLogoPath(invoice.project?.logoUrl) || undefined;
+
+    let companyName = invoice.project?.name || 'Inversiones Lucem C.A.';
+    let companyTaxId = 'J-40500250-6';
+    let companyAddress = 'Ciudad de La Victoria, Estado Aragua, Venezuela';
+    let companyPhone = '+58 412-271-1859';
+    let companyEmail = 'admin@grupoaludra.com';
+
+    if (invoice.project?.description) {
+      const rawLines = invoice.project.description.split('\n').map((l: string) => l.trim()).filter(Boolean);
+      if (rawLines.length > 0) {
+        companyName = rawLines[0];
+        const addrLines: string[] = [];
+        for (let i = 1; i < rawLines.length; i++) {
+          const line = rawLines[i];
+          if (/^[JVEGjveg]-?\d{8,9}(-\d)?/i.test(line)) {
+            companyTaxId = line;
+          } else if (/@/.test(line)) {
+            companyEmail = line;
+          } else if (/^(tel|telf|tel[eé]fono|tlf|cel|whatsapp)/i.test(line)) {
+            companyPhone = line;
+          } else {
+            addrLines.push(line.replace(/^direcci[oó]n:\s*/i, ''));
+          }
+        }
+        if (addrLines.length > 0) {
+          companyAddress = addrLines.join(', ');
+        }
+      }
+    }
+
+    const bcvRate = await prisma.exchangeRate.findFirst({
+      where: { source: 'BCV' },
+      orderBy: { date: 'desc' },
+    });
+    const tasaBCV = bcvRate?.usdToBs || 928.54;
+
     // Generar buffer usando el servicio correspondiente
     let pdfBuffer: Buffer;
     if (isDelivery) {
@@ -308,8 +363,12 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
         clientPhone: recipientPhone,
         clientEmail: contact?.email || '',
         clientAddress: contact?.address || '',
-        companyName: invoice.project?.name || 'Inversiones Lucem C.A.',
-        companyTaxId: 'J-40500250-6',
+        companyName,
+        companyTaxId,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+        logoPath,
         items: itemsList.map((it: any) => ({
           sku: it.sku || '',
           description: it.name || it.description || 'Producto',
@@ -318,7 +377,7 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
           unitPrice: Number(it.unitPrice || 0),
           total: Number(it.total || 0)
         })),
-        tasaBCV: 832.48
+        tasaBCV
       });
       pdfBuffer = buffer;
     } else if (isOC) {
@@ -336,8 +395,12 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
         supplierName: recipientName,
         supplierTaxId: contact?.taxId || 'J-00000000-0',
         supplierPhone: recipientPhone,
-        companyName: invoice.project?.name || 'Inversiones Lucem C.A.',
-        companyTaxId: 'J-40500250-6',
+        companyName,
+        companyTaxId,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+        logoPath,
         items: itemsList.map((it: any) => ({
           sku: it.sku || '',
           name: it.name || it.description || 'Producto',
@@ -345,29 +408,58 @@ export const certifyInvoiceById = async (req: Request, res: Response) => {
           unit: it.unit || 'UNIDAD',
           costPrice: Number(it.unitPrice || 0)
         })),
-        tasaBCV: 832.48
+        tasaBCV
       });
       pdfBuffer = buffer;
     } else {
-      // Factura tradicional: generar un PDF con encabezado y tabla institucional
-      const PDFDocument = require('pdfkit');
-      const doc = new PDFDocument({ size: 'A4', margin: 40 });
-      const chunks: Buffer[] = [];
-      doc.on('data', (c: any) => chunks.push(c));
-      
-      doc.rect(40, 40, doc.page.width - 80, 50).fill('#0f172a');
-      doc.fillColor('#ffffff').fontSize(14).font('Helvetica-Bold')
-         .text(`FACTURA DIGITAL - ${invoice.code}`, 55, 52);
-      doc.fillColor('#94a3b8').fontSize(9).font('Helvetica')
-         .text(`Emisor: ${invoice.project?.name || 'Inversiones Lucem C.A.'} | RIF: J-40500250-6`, 55, 70);
+      // Factura tradicional: generar un PDF profesional con membrete, tabla de ítems y totales
+      const { generateInvoicePDFBuffer } = require('../services/invoicePdf.service');
+      let parsedLines: any = { items: [] };
+      try {
+        if (invoice.lines) {
+          parsedLines = typeof invoice.lines === 'string' ? JSON.parse(invoice.lines) : invoice.lines;
+        }
+      } catch (_) {}
+      const itemsList = Array.isArray(parsedLines) ? parsedLines : (parsedLines.items || []);
 
-      doc.fillColor('#0f172a').fontSize(10).font('Helvetica')
-         .text(`Cliente: ${recipientName}`, 45, 110)
-         .text(`Fecha: ${new Date(invoice.issueDate).toLocaleDateString('es-VE')}`, 45, 125)
-         .text(`Total: $${invoice.total.toFixed(2)}`, 45, 140);
-
-      doc.end();
-      pdfBuffer = await new Promise((resBuff) => doc.on('end', () => resBuff(Buffer.concat(chunks))));
+      const { buffer } = await generateInvoicePDFBuffer({
+        invoiceNumber: invoice.code,
+        clientName: recipientName,
+        clientTaxId: contact?.taxId || '',
+        clientPhone: recipientPhone,
+        clientEmail: contact?.email || '',
+        clientAddress: contact?.address || '',
+        companyName,
+        companyTaxId,
+        companyAddress,
+        companyPhone,
+        companyEmail,
+        logoPath,
+        issueDate: invoice.issueDate,
+        dueDate: invoice.dueDate,
+        tasaBCV,
+        items: itemsList.map((it: any) => ({
+          sku: it.sku || '',
+          description: it.name || it.description || 'Producto',
+          quantity: Number(it.quantity || 1),
+          unit: it.unit || 'UNIDAD',
+          basePrice: it.basePrice !== undefined ? Number(it.basePrice) : Number(it.unitPrice || it.price || 0),
+          adjustmentType: it.adjustmentType || 'PERCENT',
+          adjustmentValue: Number(it.adjustmentValue || 0),
+          unitPrice: Number(it.unitPrice || it.price || 0),
+          total: Number(it.total !== undefined ? it.total : (Number(it.unitPrice || it.price || 0) * Number(it.quantity || 1))),
+          notes: it.notes || ''
+        })),
+        subtotal: parsedLines.subtotal !== undefined ? Number(parsedLines.subtotal) : undefined,
+        taxAmount: parsedLines.taxAmount !== undefined ? Number(parsedLines.taxAmount) : 0,
+        totalAmount: Number(invoice.total || 0),
+        currency: invoice.currency || 'USD',
+        notes: invoice.notes || parsedLines.description || '',
+        isPaid: (invoice as any).isPaid || (invoice as any).status === 'PAID',
+        paymentMethod: (invoice as any).paymentMethod,
+        paymentReference: (invoice as any).paymentReference
+      });
+      pdfBuffer = buffer;
     }
 
     const result = await CertificationService.registerCertifiedDelivery({

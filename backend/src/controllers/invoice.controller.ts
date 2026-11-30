@@ -1823,7 +1823,50 @@ export const getInvoicePdf = async (req: Request, res: Response) => {
       return res.send(buffer);
     }
 
-    return res.status(400).json({ success: false, error: { message: 'Tipo no soportado para PDF directo' } });
+    // 3. FACTURA DIGITAL / FACTURA DE VENTA (TRADICIONAL)
+    const { generateInvoicePDFBuffer } = require('../services/invoicePdf.service');
+    const { buffer: invBuffer, invoiceNumber } = await generateInvoicePDFBuffer({
+      invoiceNumber: invoice.code,
+      clientName: contact?.name || (invoice as any).clientName || 'CLIENTE ESTIMADO',
+      clientTaxId: contact?.taxId || '',
+      clientPhone: contact?.phone || '',
+      clientEmail: contact?.email || '',
+      clientAddress: contact?.address || '',
+      companyName,
+      companyTaxId,
+      companyAddress,
+      companyPhone,
+      companyEmail,
+      logoPath,
+      issueDate: invoice.issueDate,
+      dueDate: invoice.dueDate,
+      tasaBCV,
+      items: itemsList.map((it: any) => ({
+        sku: it.sku || '',
+        description: it.name || it.description || 'Producto',
+        quantity: Number(it.quantity || 1),
+        unit: it.unit || 'UNIDAD',
+        basePrice: it.basePrice !== undefined ? Number(it.basePrice) : Number(it.unitPrice || it.price || 0),
+        adjustmentType: it.adjustmentType || 'PERCENT',
+        adjustmentValue: Number(it.adjustmentValue || 0),
+        unitPrice: Number(it.unitPrice || it.price || 0),
+        total: Number(it.total !== undefined ? it.total : (Number(it.unitPrice || it.price || 0) * Number(it.quantity || 1))),
+        notes: it.notes || ''
+      })),
+      subtotal: parsedLines.subtotal !== undefined ? Number(parsedLines.subtotal) : undefined,
+      taxAmount: parsedLines.taxAmount !== undefined ? Number(parsedLines.taxAmount) : 0,
+      totalAmount: Number(invoice.total || 0),
+      currency: invoice.currency || 'USD',
+      notes: invoice.notes || parsedLines.description || '',
+      isPaid: (invoice as any).isPaid || (invoice as any).status === 'PAID',
+      paymentMethod: (invoice as any).paymentMethod,
+      paymentReference: (invoice as any).paymentReference
+    });
+
+    const filename = `Factura_${invoiceNumber}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    return res.send(invBuffer);
   } catch (err: any) {
     console.error('Error generating invoice PDF:', err);
     return res.status(500).json({ success: false, error: { message: err.message } });
